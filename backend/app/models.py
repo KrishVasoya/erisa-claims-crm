@@ -164,3 +164,71 @@ class ClaimVersion(Base):
     @expected_amount.setter
     def expected_amount(self, value: Decimal) -> None:
         self.expected_amount_cents = dollars_to_cents(value)
+
+
+class Payment(Base):
+    """Canonical payment identity; source observations will have separate provenance.
+
+    Account plus normalized nonblank reference is unique. Conflicting incoming rows
+    require quarantine as import issues, never a second canonical payment. Blank
+    references normalize to NULL, allowing multiple unidentified observations.
+    """
+
+    __tablename__ = "payments"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id", "normalized_reference", name="uq_payments_account_reference"
+        ),
+        Index("ix_payments_claim_id", "claim_id"),
+        CheckConstraint(
+            "amount_cents >= 0 AND typeof(amount_cents) = 'integer'",
+            name="ck_payments_amount_nonnegative",
+        ),
+        CheckConstraint(
+            "state IN ('unresolved', 'accepted', 'conflict')", name="ck_payments_state"
+        ),
+        CheckConstraint(
+            "state != 'accepted' OR (claim_id IS NOT NULL AND normalized_reference IS NOT NULL)",
+            name="ck_payments_accepted_resolved",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id"), nullable=False
+    )
+    claim_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("claims.id"))  # noqa: UP045
+    source_claim_number: Mapped[str] = mapped_column(String, nullable=False)
+    raw_reference: Mapped[str] = mapped_column(String, nullable=False)
+    normalized_reference: Mapped[Optional[str]] = mapped_column(String)  # noqa: UP045
+    payment_date: Mapped[date] = mapped_column(Date, nullable=False)
+    amount_cents: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=False
+    )
+    state: Mapped[str] = mapped_column(
+        String, nullable=False, default="unresolved", server_default="unresolved"
+    )
+
+    @property
+    def amount(self) -> Decimal:
+        return cents_to_dollars(self.amount_cents)
+
+    @amount.setter
+    def amount(self, value: Decimal) -> None:
+        self.amount_cents = dollars_to_cents(value)
+
+
+@event.listens_for(Payment, "before_insert")
+@event.listens_for(Payment, "before_update")
+def validate_payment(mapper, connection, payment: Payment) -> None:
+    from app.payment_rules import normalize_payment_reference
+
+    payment.normalized_reference = normalize_payment_reference(payment.raw_reference)
+    if payment.claim_id is not None:
+        from sqlalchemy import select
+
+        account_id = connection.execute(
+            select(Claim.account_id).where(Claim.id == payment.claim_id)
+        ).scalar_one_or_none()
+        if account_id != payment.account_id:
+            raise ValueError("Payment claim must belong to its account")

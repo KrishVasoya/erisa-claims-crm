@@ -2,7 +2,6 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -11,13 +10,13 @@ from app.claim_rules import (
     appeal_deadline,
     authoritative_version,
 )
-from app.database import Base
+from app.database import Base, create_database_engine
 from app.models import Account, Claim, ClaimVersion
 
 
 @pytest.fixture
 def session(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'test.sqlite'}")
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'test.sqlite'}")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         yield session
