@@ -108,6 +108,20 @@ class Claim(Base):
         String(collation="BINARY"), nullable=False
     )
 
+    workflow_status: Mapped[str] = mapped_column(
+        String,
+        CheckConstraint(
+            "workflow_status IN ('New', 'In Review', 'Appealed', 'Denied - Final')",
+            name="ck_claims_workflow_status",
+        ),
+        nullable=False,
+        default="New",
+        server_default="New",
+    )
+    workflow_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
     @validates("external_number")
     def validate_external_number(self, key: str, value: str) -> str:
         return normalize_claim_number(value)
@@ -315,3 +329,37 @@ class User(Base):
     @validates("email")
     def validate_email(self, key: str, value: str) -> str:
         return normalize_email(value)
+
+
+class ClaimStatusEvent(Base):
+    __tablename__ = "claim_status_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "claim_id", "revision", name="uq_claim_status_events_revision"
+        ),
+        CheckConstraint(
+            "previous_status IN ('New', 'In Review', 'Appealed', 'Denied - Final')",
+            name="ck_status_event_previous",
+        ),
+        CheckConstraint(
+            "new_status IN ('New', 'In Review', 'Appealed', 'Denied - Final')",
+            name="ck_status_event_new",
+        ),
+        CheckConstraint("previous_status != new_status", name="ck_status_event_change"),
+        CheckConstraint(
+            "previous_status != 'Denied - Final' OR (new_status = 'New' AND reason IS NOT NULL AND length(trim(reason)) > 0)",
+            name="ck_status_event_reopen_reason",
+        ),
+        CheckConstraint("revision > 0", name="ck_status_event_revision"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    claim_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("claims.id"), nullable=False)
+    actor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_status: Mapped[str] = mapped_column(String, nullable=False)
+    new_status: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String)  # noqa: UP045
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
