@@ -232,3 +232,58 @@ def validate_payment(mapper, connection, payment: Payment) -> None:
         ).scalar_one_or_none()
         if account_id != payment.account_id:
             raise ValueError("Payment claim must belong to its account")
+
+
+class Activity(Base):
+    __tablename__ = "activities"
+    __table_args__ = (
+        UniqueConstraint(
+            "claim_id",
+            "source_system",
+            "source_activity_id",
+            name="uq_activities_source_identity",
+        ),
+        CheckConstraint(
+            "(source_system IS NULL AND source_activity_id IS NULL) OR (source_system IS NOT NULL AND length(trim(source_system)) > 0 AND source_activity_id IS NOT NULL AND length(trim(source_activity_id)) > 0)",
+            name="ck_activities_source_identity",
+        ),
+        Index("ix_activities_claim_id", "claim_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    claim_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("claims.id"), nullable=False)
+    source_system: Mapped[Optional[str]] = mapped_column(String)  # noqa: UP045
+    source_activity_id: Mapped[Optional[str]] = mapped_column(String)  # noqa: UP045
+
+
+class ActivityRevision(Base):
+    __tablename__ = "activity_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "activity_id", "revision", name="uq_activity_revisions_number"
+        ),
+        CheckConstraint("revision >= 1", name="ck_activity_revisions_positive"),
+        CheckConstraint(
+            "revision = 1 OR (correction_reason IS NOT NULL AND length(trim(correction_reason)) > 0)",
+            name="ck_activity_revisions_reason",
+        ),
+        CheckConstraint(
+            "length(trim(actor_label)) > 0", name="ck_activity_revisions_actor"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    activity_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("activities.id"), nullable=False
+    )
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    activity_type: Mapped[str] = mapped_column(String, nullable=False)
+    source_type: Mapped[str] = mapped_column(String, nullable=False)
+    note: Mapped[str] = mapped_column(String, nullable=False)
+    activity_date: Mapped[date] = mapped_column(Date, nullable=False)
+    actor_label: Mapped[str] = mapped_column(String, nullable=False)
+    actor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    correction_reason: Mapped[Optional[str]] = mapped_column(String)  # noqa: UP045
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
