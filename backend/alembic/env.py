@@ -1,6 +1,7 @@
 from logging.config import fileConfig
 
 from alembic import context
+from app import models  # noqa: F401 - register mapped tables for autogeneration
 from app.config import settings
 from app.database import Base, engine
 
