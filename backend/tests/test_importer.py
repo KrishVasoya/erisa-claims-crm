@@ -230,6 +230,8 @@ def test_provenance_minimizes_source_data_and_fingerprint_is_stable(session):
         "issues",
         "account_id",
         "claim_version_id",
+        "payment_id",
+        "activity_id",
     }
     first_rows = list(
         session.scalars(

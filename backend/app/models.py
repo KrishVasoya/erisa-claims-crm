@@ -414,3 +414,8 @@ class ImportRow(Base):
     claim_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(  # noqa: UP045
         ForeignKey("claim_versions.id")
     )
+
+    payment_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("payments.id"))  # noqa: UP045
+    activity_id: Mapped[Optional[uuid.UUID]] = mapped_column(  # noqa: UP045
+        ForeignKey("activities.id")
+    )

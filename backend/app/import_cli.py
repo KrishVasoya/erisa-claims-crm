@@ -7,7 +7,9 @@ from app.importer import import_file
 
 def main():
     parser = argparse.ArgumentParser(description="Import accounts or claims CSV")
-    parser.add_argument("file_type", choices=["accounts", "claims"])
+    parser.add_argument(
+        "file_type", choices=["accounts", "claims", "payments", "activities"]
+    )
     parser.add_argument("path", type=Path)
     args = parser.parse_args()
     with SessionLocal() as session:

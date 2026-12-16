@@ -12,21 +12,39 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.activity_rules import create_activity
 from app.claim_rules import ReceiptDateValidity, receipt_date_validity
 from app.models import (
     Account,
+    Activity,
     Claim,
     ClaimVersion,
     ImportRow,
     ImportRun,
     Payer,
+    Payment,
     normalize_claim_number,
     normalize_payer_name,
 )
 from app.money import dollars_to_cents
+from app.payment_rules import (
+    PaymentClassification,
+    classify_payment,
+    normalize_payment_reference,
+    resolve_claim,
+)
 
 HEADERS = {
     "accounts": ["account_id", "hospital_name", "city", "state"],
+    "payments": ["account_id", "claim_number", "payment_date", "amount", "reference"],
+    "activities": [
+        "account_id",
+        "claim_number",
+        "activity_date",
+        "type",
+        "author",
+        "note",
+    ],
     "claims": [
         "account_id",
         "claim_number",
@@ -206,6 +224,129 @@ def process_claim(session, row):
     return "accepted", warnings, account, version
 
 
+def prior_observation(session, run, row_number, fingerprint):
+    return session.scalar(
+        select(ImportRow)
+        .join(ImportRun, ImportRow.run_id == ImportRun.id)
+        .where(
+            ImportRun.file_type == run.file_type,
+            ImportRun.file_hash == run.file_hash,
+            ImportRun.id != run.id,
+            ImportRow.row_number == row_number,
+            ImportRow.fingerprint == fingerprint,
+            ImportRow.outcome.in_(["accepted", "duplicate"]),
+        )
+        .order_by(ImportRun.started_at)
+        .limit(1)
+    )
+
+
+def process_payment(session, row, run, row_number, fingerprint):
+    account = session.scalar(
+        select(Account).where(Account.external_id == required(row, "account_id"))
+    )
+    if account is None:
+        raise ValueError("account_id: unknown account")
+    number = required(row, "claim_number")
+    claim = resolve_claim(session, account.id, number)
+    reference = row["reference"]
+    key = normalize_payment_reference(reference)
+    candidate = Payment(
+        account_id=account.id,
+        claim_id=claim.id if claim else None,
+        source_claim_number=row["claim_number"],
+        raw_reference=reference,
+        payment_date=parse_date(row["payment_date"], "payment_date"),
+        amount_cents=parse_money(row["amount"], "amount"),
+        state="accepted" if claim and key else "unresolved",
+    )
+    existing = (
+        session.scalar(
+            select(Payment).where(
+                Payment.account_id == account.id, Payment.normalized_reference == key
+            )
+        )
+        if key
+        else None
+    )
+    if key is None:
+        prior = prior_observation(session, run, row_number, fingerprint)
+        if prior and prior.payment_id:
+            return (
+                "duplicate",
+                ["payment reference missing"],
+                account,
+                session.get(Payment, prior.payment_id),
+            )
+    classification = classify_payment(existing, candidate)
+    warnings = (
+        []
+        if claim and key
+        else [
+            "claim reference unresolved" if not claim else "payment reference missing"
+        ]
+    )
+    if classification == PaymentClassification.DUPLICATE:
+        return "duplicate", warnings, account, existing
+    if classification == PaymentClassification.CONFLICT:
+        existing.state = "conflict"
+        session.flush()
+        return (
+            "conflict",
+            ["payment reference conflicts with existing facts"],
+            account,
+            existing,
+        )
+    session.add(candidate)
+    session.flush()
+    return "accepted", warnings, account, candidate
+
+
+def process_activity(session, row, run, row_number, fingerprint):
+    account = session.scalar(
+        select(Account).where(Account.external_id == required(row, "account_id"))
+    )
+    if account is None:
+        raise ValueError("account_id: unknown account")
+    claim = resolve_claim(session, account.id, required(row, "claim_number"))
+    if claim is None:
+        raise ValueError("claim_number: unresolved claim")
+    day = parse_date(row["activity_date"], "activity_date")
+    source_type = required(row, "type")
+    author = required(row, "author")
+    prior = prior_observation(session, run, row_number, fingerprint)
+    if prior and prior.activity_id:
+        return "duplicate", [], account, session.get(Activity, prior.activity_id)
+    possible = session.scalar(
+        select(ImportRow)
+        .join(ImportRun, ImportRow.run_id == ImportRun.id)
+        .where(
+            ImportRun.file_type == "activities",
+            ImportRun.file_hash != run.file_hash,
+            ImportRow.fingerprint == fingerprint,
+            ImportRow.activity_id.is_not(None),
+        )
+        .limit(1)
+    )
+    if possible:
+        return (
+            "conflict",
+            ["possible duplicate activity in a different source file; review required"],
+            account,
+            session.get(Activity, possible.activity_id),
+        )
+    activity = create_activity(
+        session,
+        claim_id=claim.id,
+        activity_date=day,
+        source_type=source_type,
+        note=row["note"],
+        actor_label=author,
+        actor_kind="source",
+    )
+    return "accepted", [], account, activity
+
+
 def import_file(
     session: Session, file_type: str, filename: str, data: bytes
 ) -> ImportRun:
@@ -240,11 +381,18 @@ def import_file(
                 if len(values) != len(HEADERS[file_type]):
                     raise ValueError("Invalid column count")
                 row = dict(zip(HEADERS[file_type], values))
-                outcome, issues, account, version = (
-                    process_account(session, row)
-                    if file_type == "accounts"
-                    else process_claim(session, row)
-                )
+                if file_type == "accounts":
+                    outcome, issues, account, entity = process_account(session, row)
+                elif file_type == "claims":
+                    outcome, issues, account, entity = process_claim(session, row)
+                elif file_type == "payments":
+                    outcome, issues, account, entity = process_payment(
+                        session, row, run, row_number, fingerprint
+                    )
+                else:
+                    outcome, issues, account, entity = process_activity(
+                        session, row, run, row_number, fingerprint
+                    )
                 result = ImportRow(
                     run_id=run.id,
                     row_number=row_number,
@@ -252,7 +400,15 @@ def import_file(
                     outcome=outcome,
                     issues=json.dumps(issues),
                     account_id=account.id,
-                    claim_version_id=version.id if version else None,
+                    claim_version_id=entity.id
+                    if file_type == "claims" and entity
+                    else None,
+                    payment_id=entity.id
+                    if file_type == "payments" and entity
+                    else None,
+                    activity_id=entity.id
+                    if file_type == "activities" and entity
+                    else None,
                 )
                 session.add(result)
             except ValueError as exc:
