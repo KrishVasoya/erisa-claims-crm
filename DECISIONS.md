@@ -69,6 +69,8 @@ This is a proposal, not an implemented application. The challenge README and CSV
 
 ## Security/Privacy
 
+- The frontend keeps its bearer token in browser sessionStorage for this take-home; it survives reloads in the same tab and is cleared on sign-out, but JavaScript and XSS can access it. No claim details are persisted there. Production needs the session and token-storage design discussed below. Vite runs at localhost:5173; configure CORS_ORIGINS accordingly.
+
 - The take-home uses short-lived HS256 bearer tokens for simplicity with React and FastAPI, and Argon2id password hashing. The environment-configured signing secret must be at least 32 characters. Tokens contain only the user ID and expiry, with no claim or patient data. This is a pragmatic local/take-home choice, not a recommendation for storing bearer tokens in a production PHI system.
 - A production deployment requires a deliberate session and token-storage design, considering secure HttpOnly/SameSite cookies, CSRF protection where applicable, centralized identity/SSO, key rotation, revocation and session management, and organizational security requirements.
 - Treat all sample claims, files, notes, derived data and backups as PHI. Apply access control on every API and file, and audit access and mutations. Local demonstration credentials must be explicit and replaceable; production also requires authorization, TLS, encryption at rest, retention/deletion and compliant vendor agreements. Restrict uploads by size/type, parse as data, and avoid PHI in logs, error responses and analytics. Do not send PHI to a model endpoint without appropriate approval and safeguards. Restrict SQLite and source-file permissions; no secrets or data in public Git history.
