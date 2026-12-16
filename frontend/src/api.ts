@@ -5,6 +5,8 @@ export type Revision = {revision:number;activity_type:string;note:string;activit
 export type Activity = Revision & {activity_id:string;corrected:boolean};
 export type Detail = {claim:Summary;source_status:string|null;deadline_validity:string;denial_reason:string|null;financially_paid:boolean|null;payments:{payment_date:string;reference:string;amount:string;state:string}[];activities:Activity[];workflow_history:{previous_status:string;new_status:string;actor:string;reason:string|null;created_at:string}[];review_indicators:string[]};
 export type ActivityInput = {activity_type:string;activity_date:string;note:string};
+export type DashboardData = {as_of:string;this_month:string;total_recovered:string;accepted_payment_count:number;recovery_over_time:{month:string;recovered_amount:string}[];recovery_by_hospital:{account_id:string;hospital_name:string;recovered_amount:string}[];recovery_by_payer:{payer_id:string|null;payer_name:string;recovered_amount:string}[]};
+export type AIResponse = {generated_text:string;generated_by_ai:boolean;authoritative_facts:unknown};
 export class ApiError extends Error { constructor(public status:number, message:string){super(message)} }
 const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/,'');
 let onUnauthorized: (()=>void)|undefined;
@@ -20,6 +22,9 @@ const post = (body:unknown):RequestInit=>({method:'POST',body:JSON.stringify(bod
 export const api={
  login:(email:string,password:string)=>request<{access_token:string}>('/auth/login',undefined,post({email,password})),
  me:(t:string)=>request<Analyst>('/auth/me',t),
+ dashboard:(t:string)=>request<DashboardData>('/dashboard/recovery',t),
+ dashboardNarrative:(t:string,asOf:string)=>request<AIResponse>(`/dashboard/ai-narrative?as_of=${encodeURIComponent(asOf)}`,t,post({})),
+ claimSummary:(t:string,id:string)=>request<AIResponse>(`/claims/${id}/ai-summary`,t,post({})),
  queue:(t:string)=>request<QueueItem[]>('/claims/work-today',t),
  claims:(t:string,params:URLSearchParams)=>request<{items:Summary[];total:number;page:number;page_size:number}>(`/claims?${params}`,t),
  detail:(t:string,id:string)=>request<Detail>(`/claims/${id}`,t),
