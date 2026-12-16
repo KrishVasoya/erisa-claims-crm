@@ -139,7 +139,32 @@ def test_bootstrap_twice_and_sample_trust_boundaries(tmp_path):
             "SYSTEM NOTE" not in row.issues and "PT-" not in row.issues
             for row in session.scalars(select(ImportRow))
         )
+        from datetime import date
+
+        from app.dashboard import recovery_dashboard
+
+        assert (
+            recovery_dashboard(session, date(2026, 12, 14)).total_recovered
+            == "103882.69"
+        )
+        for external_id, numbers in (
+            ("H07", ("437517A", "437517a")),
+            ("H02", ("1895285", "001895285")),
+        ):
+            identities = list(
+                session.scalars(
+                    select(Claim.id).where(
+                        Claim.account_id == accounts[external_id].id,
+                        Claim.external_number.in_(numbers),
+                    )
+                )
+            )
+            assert len(set(identities)) == 2
         second = bootstrap(session, ROOT / "data")
+        assert (
+            recovery_dashboard(session, date(2026, 12, 14)).total_recovered
+            == "103882.69"
+        )
         assert [r.duplicates for r in second] == [8, 65, 16, 135]
         assert [count(session, model) for model in models] == counts
         assert (

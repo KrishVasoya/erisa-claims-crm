@@ -243,3 +243,58 @@ def test_sample_payment_claiming_note_is_not_payment(client_env):
         "Received partial payment" in activity["note"]
         for activity in detail["activities"]
     )
+
+
+def test_workflow_timestamp_uses_business_timezone(client_env, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.claims_api import business_timestamp
+
+    monkeypatch.setattr(settings, "app_timezone", "America/Chicago")
+    instant = datetime(2026, 12, 16, 4, 30)
+    result = business_timestamp(instant)
+    assert result.isoformat() == "2026-12-15T22:30:00-06:00"
+    assert result.astimezone(timezone.utc).replace(tzinfo=None) == instant
+
+    client, _, uid, claim_id = client_env
+    headers = {"Authorization": f"Bearer {create_token(uid)}"}
+    response = client.post(
+        f"/claims/{claim_id}/status",
+        headers=headers,
+        json={"new_status": "In Review", "expected_revision": 0},
+    )
+    assert response.status_code == 200
+    assert datetime.fromisoformat(response.json()["created_at"]).utcoffset() is not None
+    history = client.get(f"/claims/{claim_id}", headers=headers).json()[
+        "workflow_history"
+    ]
+    assert history[0]["created_at"] == response.json()["created_at"]
+
+
+def test_migrated_audit_tables_reject_update_and_delete(client_env):
+    from sqlalchemy.exc import IntegrityError
+
+    client, engine, uid, claim_id = client_env
+    headers = {"Authorization": f"Bearer {create_token(uid)}"}
+    response = client.post(
+        f"/claims/{claim_id}/status",
+        headers=headers,
+        json={"new_status": "In Review", "expected_revision": 0},
+    )
+    assert response.status_code == 200
+    for statement in (
+        "UPDATE activity_revisions SET note='modified'",
+        "DELETE FROM activity_revisions",
+        "UPDATE claim_status_events SET reason='modified'",
+        "DELETE FROM claim_status_events",
+    ):
+        with engine.begin() as connection, pytest.raises(IntegrityError):
+            connection.exec_driver_sql(statement)
+
+
+def test_import_openapi_documents_multipart_fields(client_env):
+    client, _, _, _ = client_env
+    operation = client.get("/openapi.json").json()["paths"]["/imports"]["post"]
+    schema = operation["requestBody"]["content"]["multipart/form-data"]["schema"]
+    assert schema["required"] == ["file_type", "file"]
+    assert schema["properties"]["file"]["format"] == "binary"

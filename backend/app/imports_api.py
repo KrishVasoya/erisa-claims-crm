@@ -81,7 +81,35 @@ def recent(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     return [summary(run, analyst) for run, analyst in rows]
 
 
-@router.post("", response_model=ImportResult)
+@router.post(
+    "",
+    response_model=ImportResult,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file_type", "file"],
+                        "properties": {
+                            "file_type": {
+                                "type": "string",
+                                "enum": [
+                                    "accounts",
+                                    "claims",
+                                    "payments",
+                                    "activities",
+                                ],
+                            },
+                            "file": {"type": "string", "format": "binary"},
+                        },
+                    }
+                }
+            },
+        },
+    },
+)
 async def upload(
     request: Request,
     user: User = Depends(get_current_user),  # noqa: B008

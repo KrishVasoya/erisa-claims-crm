@@ -1,9 +1,10 @@
 # ruff: noqa: B008, UP045
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Literal, Optional
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -19,6 +20,7 @@ from app.claim_rules import (
     authoritative_version,
     receipt_date_validity,
 )
+from app.config import settings
 from app.models import (
     Account,
     Activity,
@@ -140,6 +142,13 @@ class ClaimDetail(BaseModel):
     activities: list[ActivityView]
     workflow_history: list[StatusEventView]
     review_indicators: list[str]
+
+
+def business_timestamp(value: datetime) -> datetime:
+    """SQLite stores audit instants as naive UTC; expose the configured business offset."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(ZoneInfo(settings.app_timezone))
 
 
 def revision_view(rev):
@@ -343,7 +352,7 @@ def claim_detail(
                 new_status=e.new_status,
                 actor=name,
                 reason=e.reason,
-                created_at=e.created_at,
+                created_at=business_timestamp(e.created_at),
             )
             for e, name in history
         ],
@@ -463,5 +472,5 @@ def status_change(
         new_status=event.new_status,
         actor=user.display_name,
         reason=event.reason,
-        created_at=event.created_at,
+        created_at=business_timestamp(event.created_at),
     )
