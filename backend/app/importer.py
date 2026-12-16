@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.claim_rules import ReceiptDateValidity, receipt_date_validity
+from app.models import (
+    Account,
+    Claim,
+    ClaimVersion,
+    ImportRow,
+    ImportRun,
+    Payer,
+    normalize_claim_number,
+    normalize_payer_name,
+)
+from app.money import dollars_to_cents
+
+HEADERS = {
+    "accounts": ["account_id", "hospital_name", "city", "state"],
+    "claims": [
+        "account_id",
+        "claim_number",
+        "patient_ref",
+        "payer_name",
+        "date_of_service",
+        "billed_amount",
+        "expected_amount",
+        "denial_date",
+        "denial_received_date",
+        "denial_reason",
+        "status",
+        "next_follow_up",
+        "created_at",
+    ],
+}
+FACTS = (
+    "patient_ref",
+    "payer_id",
+    "date_of_service",
+    "billed_amount_cents",
+    "expected_amount_cents",
+    "denial_date",
+    "denial_received_date",
+    "denial_reason",
+    "source_status",
+    "next_follow_up",
+)
+
+
+def required(row, key):
+    value = row[key].strip()
+    if not value:
+        raise ValueError(f"{key}: required")
+    return value
+
+
+def parse_date(value, field, optional=False):
+    value = value.strip()
+    if not value and optional:
+        return None
+    for pattern in ("%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            parsed = datetime.strptime(value, pattern).date()
+            if parsed.strftime(pattern) == value:
+                return parsed
+        except ValueError:
+            pass
+    raise ValueError(f"{field}: invalid date")
+
+
+def parse_money(value, field):
+    value = value.strip()
+    if not re.fullmatch(r"\$?(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{1,2})?", value):
+        raise ValueError(f"{field}: invalid currency")
+    try:
+        return dollars_to_cents(Decimal(value.replace("$", "").replace(",", "")))
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"{field}: invalid currency") from None
+
+
+def process_account(session, row):
+    external_id = required(row, "account_id")
+    fields = {
+        "name": required(row, "hospital_name"),
+        "city": required(row, "city"),
+        "state": required(row, "state"),
+    }
+    account = session.scalar(select(Account).where(Account.external_id == external_id))
+    if account is None:
+        account = Account(external_id=external_id, **fields)
+        session.add(account)
+        session.flush()
+        return "accepted", [], account, None
+    if all(getattr(account, key) == value for key, value in fields.items()):
+        return "duplicate", [], account, None
+    for key, value in fields.items():
+        setattr(account, key, value)
+    session.flush()
+    return (
+        "accepted",
+        ["account descriptive fields updated; file has no version timestamp"],
+        account,
+        None,
+    )
+
+
+def process_claim(session, row):
+    account = session.scalar(
+        select(Account).where(Account.external_id == required(row, "account_id"))
+    )
+    if account is None:
+        raise ValueError("account_id: unknown account")
+    claim_number = normalize_claim_number(row["claim_number"])
+    patient = required(row, "patient_ref")
+    service = parse_date(row["date_of_service"], "date_of_service")
+    denial = parse_date(row["denial_date"], "denial_date")
+    received = parse_date(row["denial_received_date"], "denial_received_date", True)
+    followup = parse_date(row["next_follow_up"], "next_follow_up", True)
+    billed = parse_money(row["billed_amount"], "billed_amount")
+    expected = parse_money(row["expected_amount"], "expected_amount")
+    try:
+        stamp = datetime.strptime(required(row, "created_at"), "%Y-%m-%dT%H:%M")
+        if stamp.strftime("%Y-%m-%dT%H:%M") != row["created_at"].strip():
+            raise ValueError
+    except ValueError:
+        raise ValueError("created_at: invalid source timestamp") from None
+    reason = required(row, "denial_reason")
+    status = required(row, "status")
+    warnings = []
+    if service > denial:
+        warnings.append("service date after denial date")
+    validity = receipt_date_validity(denial, received)
+    if validity == ReceiptDateValidity.MISSING:
+        warnings.append("denial received date missing")
+    elif validity == ReceiptDateValidity.UNRELIABLE:
+        warnings.append(
+            "denial received date before denial date; deadline requires review"
+        )
+    payer_key = normalize_payer_name(row["payer_name"])
+    payer = (
+        session.scalar(select(Payer).where(Payer.normalized_key == payer_key))
+        if payer_key
+        else None
+    )
+    if payer_key and payer is None:
+        payer = Payer(
+            display_name=" ".join(row["payer_name"].split()), normalized_key=payer_key
+        )
+        session.add(payer)
+        session.flush()
+    claim = session.scalar(
+        select(Claim).where(
+            Claim.account_id == account.id, Claim.external_number == claim_number
+        )
+    )
+    if claim is None:
+        claim = Claim(account_id=account.id, external_number=claim_number)
+        session.add(claim)
+        session.flush()
+    facts = {
+        "patient_ref": patient,
+        "payer_id": payer.id if payer else None,
+        "date_of_service": service,
+        "billed_amount_cents": billed,
+        "expected_amount_cents": expected,
+        "denial_date": denial,
+        "denial_received_date": received,
+        "denial_reason": reason,
+        "source_status": status,
+        "next_follow_up": followup,
+    }
+    existing = session.scalars(
+        select(ClaimVersion).where(
+            ClaimVersion.claim_id == claim.id, ClaimVersion.source_created_at == stamp
+        )
+    ).all()
+    for version in existing:
+        if all(getattr(version, key) == value for key, value in facts.items()):
+            return "duplicate", warnings, account, version
+    version = ClaimVersion(
+        claim_id=claim.id,
+        source_created_at=stamp,
+        source_claim_number=row["claim_number"],
+        source_payer_name=row["payer_name"],
+        **facts,
+    )
+    session.add(version)
+    session.flush()
+    if existing:
+        return (
+            "conflict",
+            warnings + ["same source timestamp has conflicting facts"],
+            account,
+            version,
+        )
+    return "accepted", warnings, account, version
+
+
+def import_file(
+    session: Session, file_type: str, filename: str, data: bytes
+) -> ImportRun:
+    if file_type not in HEADERS:
+        raise ValueError("Unsupported import type")
+    run = ImportRun(
+        file_type=file_type,
+        filename=Path(filename).name,
+        file_hash=hashlib.sha256(data).hexdigest(),
+        status="running",
+    )
+    session.add(run)
+    session.commit()
+    try:
+        reader = csv.reader(
+            io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True
+        )
+        if next(reader, None) != HEADERS[file_type]:
+            raise ValueError("Incompatible CSV headers")
+        row_number = 0
+        while True:
+            try:
+                values = next(reader)
+            except StopIteration:
+                break
+            except csv.Error:
+                raise ValueError("Malformed CSV syntax; import stopped") from None
+            row_number += 1
+            raw = json.dumps(values, ensure_ascii=False)
+            fingerprint = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            try:
+                if len(values) != len(HEADERS[file_type]):
+                    raise ValueError("Invalid column count")
+                row = dict(zip(HEADERS[file_type], values))
+                outcome, issues, account, version = (
+                    process_account(session, row)
+                    if file_type == "accounts"
+                    else process_claim(session, row)
+                )
+                result = ImportRow(
+                    run_id=run.id,
+                    row_number=row_number,
+                    fingerprint=fingerprint,
+                    outcome=outcome,
+                    issues=json.dumps(issues),
+                    account_id=account.id,
+                    claim_version_id=version.id if version else None,
+                )
+                session.add(result)
+            except ValueError as exc:
+                session.rollback()
+                outcome, issues = "rejected", [str(exc)]
+                session.add(
+                    ImportRow(
+                        run_id=run.id,
+                        row_number=row_number,
+                        fingerprint=fingerprint,
+                        outcome=outcome,
+                        issues=json.dumps(issues),
+                    )
+                )
+            run.total += 1
+            setattr(
+                run,
+                {
+                    "accepted": "accepted",
+                    "duplicate": "duplicates",
+                    "rejected": "rejected",
+                    "conflict": "conflicts",
+                }[outcome],
+                getattr(
+                    run,
+                    {
+                        "accepted": "accepted",
+                        "duplicate": "duplicates",
+                        "rejected": "rejected",
+                        "conflict": "conflicts",
+                    }[outcome],
+                )
+                + 1,
+            )
+            if issues and outcome != "rejected":
+                run.warnings += 1
+            session.commit()
+        run.status = "completed"
+    except (UnicodeDecodeError, ValueError) as exc:
+        run.status = "failed"
+        run.error = "Invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else str(exc)
+    run.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.commit()
+    return run

@@ -101,8 +101,9 @@ def test_version_facts_and_deadline(session):
     assert stored.date_of_service == date(2026, 9, 17) and stored.denial_date == date(
         2026, 5, 25
     )
-    assert appeal_deadline(stored.denial_received_date) is None
-    assert appeal_deadline(date(2026, 6, 29)) == date(2026, 12, 26)
+    assert appeal_deadline(stored) is None
+    stored.denial_received_date = date(2026, 6, 29)
+    assert appeal_deadline(stored) == date(2026, 12, 26)
 
 
 def test_version_selection_and_conflicts(session):
