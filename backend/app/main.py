@@ -3,6 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.ai_api import router as ai_router
 from app.auth import router as auth_router
 from app.claims_api import router as claims_router
 from app.config import settings
@@ -11,6 +12,7 @@ from app.work_today import router as work_today_router
 
 app = FastAPI(title="ERISA Recovery API")
 app.include_router(auth_router)
+app.include_router(ai_router)
 app.include_router(work_today_router)
 app.include_router(claims_router)
 app.include_router(dashboard_router)
