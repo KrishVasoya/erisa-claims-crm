@@ -15,6 +15,7 @@ class Settings(BaseSettings):
         env_file=ROOT_DIR / ".env", env_file_encoding="utf-8", extra="ignore"
     )
 
+    import_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1, le=50 * 1024 * 1024)
     app_timezone: str = "America/Chicago"
 
     @field_validator("app_timezone")

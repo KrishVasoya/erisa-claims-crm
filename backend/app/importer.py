@@ -348,12 +348,13 @@ def process_activity(session, row, run, row_number, fingerprint):
 
 
 def import_file(
-    session: Session, file_type: str, filename: str, data: bytes
+    session: Session, file_type: str, filename: str, data: bytes, actor_user_id=None
 ) -> ImportRun:
     if file_type not in HEADERS:
         raise ValueError("Unsupported import type")
     run = ImportRun(
         file_type=file_type,
+        actor_user_id=actor_user_id,
         filename=Path(filename).name,
         file_hash=hashlib.sha256(data).hexdigest(),
         status="running",
