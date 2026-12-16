@@ -6,12 +6,14 @@ from fastapi.responses import JSONResponse
 from app.auth import router as auth_router
 from app.claims_api import router as claims_router
 from app.config import settings
+from app.dashboard import router as dashboard_router
 from app.work_today import router as work_today_router
 
 app = FastAPI(title="ERISA Recovery API")
 app.include_router(auth_router)
 app.include_router(work_today_router)
 app.include_router(claims_router)
+app.include_router(dashboard_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
