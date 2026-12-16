@@ -298,6 +298,7 @@ class ActivityRevision(Base):
     activity_date: Mapped[date] = mapped_column(Date, nullable=False)
     actor_label: Mapped[str] = mapped_column(String, nullable=False)
     actor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.id"))  # noqa: UP045
     correction_reason: Mapped[Optional[str]] = mapped_column(String)  # noqa: UP045
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()

@@ -26,6 +26,7 @@ def create_activity(
     actor_kind: str,
     source_system: str | None = None,
     source_activity_id: str | None = None,
+    actor_user_id: UUID | None = None,
 ) -> Activity:
     if not actor_label.strip() or actor_kind not in {"source", "human"}:
         raise ValueError("A source or human actor label is required")
@@ -46,6 +47,7 @@ def create_activity(
             activity_date=activity_date,
             actor_label=actor_label,
             actor_kind=actor_kind,
+            actor_user_id=actor_user_id,
         )
     )
     session.flush()
@@ -71,6 +73,7 @@ def correct_activity(
     note: str,
     actor_label: str,
     correction_reason: str,
+    actor_user_id: UUID | None = None,
 ) -> ActivityRevision:
     if not actor_label.strip() or not correction_reason.strip():
         raise ValueError("A human actor and correction reason are required")
@@ -86,6 +89,7 @@ def correct_activity(
         activity_date=activity_date,
         actor_label=actor_label,
         actor_kind="human",
+        actor_user_id=actor_user_id,
         correction_reason=correction_reason,
     )
     session.add(revision)
